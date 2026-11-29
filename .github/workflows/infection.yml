@@ -3,7 +3,7 @@
 
 name: Infection
 
-run-name: Infection ${{ github.ref_name }} (${{ github.sha }}) scenarios=${{ inputs.scenarios }} base=${{ inputs.diff_base }} on Nextcloud ${{ inputs.nextcloud_version || 'from info.xml' }} and PHP ${{ inputs.php_version || 'from info.xml' }}
+run-name: Infection ${{ github.ref_name }} (${{ github.sha }}) scenarios=${{ inputs.scenarios }} base=${{ inputs.diff_base || 'auto' }} on Nextcloud ${{ inputs.nextcloud_version || 'from info.xml' }} and PHP ${{ inputs.php_version || 'from info.xml' }}
 on:
   workflow_dispatch:
     inputs:
@@ -14,9 +14,11 @@ on:
         required: true
         default: all
       diff_base:
-        description: Git ref or commit used as --git-diff-base by the diff scenarios (e.g. the PR merge-base SHA).
-        required: true
-        default: origin/main
+        description: >-
+          Optional override for --git-diff-base (commit or ref). Empty means auto: the parent of the
+          measured commit, where the branch tip is the measured commit plus one commit that only adds this workflow.
+        required: false
+        default: ''
       threads:
         description: Value for --threads, equal in every scenario. Empty does not pass the option.
         required: false
@@ -116,7 +118,7 @@ jobs:
           persist-credentials: false
           submodules: true
           path: apps/${{ env.APP_NAME }}
-          # Full history: --git-diff-base needs to resolve the base commit/ref.
+          # Full history: the diff base and HEAD~1 must resolve.
           fetch-depth: 0
 
       - name: Set up PHP ${{ matrix.php-versions }}
@@ -170,7 +172,7 @@ jobs:
           echo "::endgroup::"
           echo "::group::Nextcloud"
           ./occ status
-          git -C apps/${{ env.APP_NAME }} log -1 --format='%H %s'
+          git -C apps/${{ env.APP_NAME }} log -3 --format='%H %s'
           echo "::endgroup::"
 
       - name: Infection (${{ matrix.scenario.id }})
@@ -186,12 +188,34 @@ jobs:
         run: |
           set +e
 
+          workflow_file=".github/workflows/infection.yml"
+
+          # Expected branch shape: <measured commit> + one commit that only adds this workflow.
+          # In that case the measured commit is HEAD~1, not HEAD.
+          head_sha=$(git rev-parse HEAD)
+          measured_sha="$head_sha"
+          workflow_on_top=false
+          if [ "$(git diff --name-only HEAD~1 HEAD 2>/dev/null)" = "$workflow_file" ]; then
+            measured_sha=$(git rev-parse HEAD~1)
+            workflow_on_top=true
+          fi
+
           args="$SCENARIO_ARGS"
+          base_label="n/a"
           base_sha=""
           if [ "$SCENARIO_DIFF" = "true" ]; then
-            base_sha=$(git rev-parse --verify --quiet "${DIFF_BASE}^{commit}")
+            if [ -n "$DIFF_BASE" ]; then
+              base_label="$DIFF_BASE"
+              base_sha=$(git rev-parse --verify --quiet "${DIFF_BASE}^{commit}")
+            elif [ "$workflow_on_top" = "true" ]; then
+              base_label="auto"
+              base_sha=$(git rev-parse --verify --quiet "${measured_sha}^1")
+            else
+              echo "::error::diff_base is empty and HEAD is not a commit that only adds $workflow_file on top of the measured commit; cannot infer the base"
+              exit 1
+            fi
             if [ -z "$base_sha" ]; then
-              echo "::error::diff_base '$DIFF_BASE' does not resolve to a commit in this checkout"
+              echo "::error::diff base '$base_label' does not resolve to a commit in this checkout"
               exit 1
             fi
             args="$args --git-diff-base=$base_sha"
@@ -200,6 +224,9 @@ jobs:
             args="$args --threads=$THREADS"
           fi
           echo "Scenario: $SCENARIO_ID"
+          echo "HEAD: $head_sha"
+          echo "Measured commit: $measured_sha (workflow on top: $workflow_on_top)"
+          echo "Diff base: $base_label ${base_sha}"
           echo "Infection args: $args"
 
           start=$(date +%s)
@@ -218,29 +245,38 @@ jobs:
           duration=$(( $(date +%s) - start ))
 
           total=""
+          stats=null
           if [ -f infection.json ]; then
             total=$(jq '.stats.totalMutantsCount // 0' infection.json)
+            stats=$(jq -c '.stats // null' infection.json 2>/dev/null)
+            [ -n "$stats" ] || stats=null
           fi
 
           jq -n \
             --arg scenario "$SCENARIO_ID" \
             --arg args "$args" \
-            --arg base "$DIFF_BASE" \
+            --arg base "$base_label" \
             --arg base_sha "$base_sha" \
-            --arg commit "$(git rev-parse HEAD)" \
+            --arg commit "$measured_sha" \
+            --arg head "$head_sha" \
+            --argjson workflow_on_top "$workflow_on_top" \
             --arg php "${{ matrix.php-versions }}" \
             --arg nc "${{ matrix.server-versions }}" \
             --argjson status "$status" \
             --argjson duration "$duration" \
             --arg total "$total" \
-            '{scenario:$scenario, args:$args, diff_base:$base, diff_base_sha:$base_sha, commit:$commit,
+            --argjson stats "$stats" \
+            '{scenario:$scenario, args:$args, diff_base:$base, diff_base_sha:$base_sha,
+              commit:$commit, head:$head, workflow_on_top:$workflow_on_top,
               php:$php, nextcloud:$nc, exit_code:$status, duration_seconds:$duration,
-              total_mutants:(if $total == "" then null else ($total|tonumber) end)}' \
+              total_mutants:(if $total == "" then null else ($total|tonumber) end),
+              stats:$stats}' \
             > scenario-meta.json
 
           {
             echo "### Infection: ${SCENARIO_ID} (PHP ${{ matrix.php-versions }}, Nextcloud ${{ matrix.server-versions }})"
-            echo "- Commit: \`$(git rev-parse HEAD)\`"
+            echo "- Measured commit: \`$measured_sha\` (HEAD: \`$head_sha\`)"
+            echo "- Diff base: \`$base_label\` \`$base_sha\`"
             echo "- Options: \`$args\`"
             echo "- Exit code: \`$status\`"
             echo "- Duration: \`${duration}s\`"
