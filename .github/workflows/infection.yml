@@ -60,8 +60,6 @@ jobs:
             {"id":"baseline","args":"","diff":false,"core":false},
             {"id":"diff-filter","args":"--git-diff-filter=AM","diff":true,"core":true},
             {"id":"diff-lines","args":"--git-diff-lines","diff":true,"core":true},
-            {"id":"covering-tests","args":"--only-covering-test-cases","diff":false,"core":true},
-            {"id":"with-uncovered","args":"--with-uncovered","diff":false,"core":true},
             {"id":"map-class","args":"--map-source-class-to-test","diff":false,"core":true},
             {"id":"map-class-diff-filter","args":"--map-source-class-to-test --git-diff-filter=AM","diff":true,"core":true},
             {"id":"map-class-diff-lines","args":"--map-source-class-to-test --git-diff-lines","diff":true,"core":true},
