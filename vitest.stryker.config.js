@@ -1,4 +1,8 @@
-// vitest.stryker.config.js
+/*
+ * SPDX-FileCopyrightText: 2026 LibreSign contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
 import { defineConfig } from 'vitest/config'
 import baseConfig from './vitest.config'
 
